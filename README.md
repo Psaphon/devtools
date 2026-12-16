@@ -34,6 +34,21 @@ dtl new \
 | `postgres` | postgres:16-alpine |
 | `redis` | redis:7-alpine |
 
+## Workflow
+
+`dtl workflow finish` and `dtl workflow run` run a lint and test gate before pushing.
+Where it runs depends on the project:
+
+| Project | Where the gate runs |
+|---------|---------------------|
+| Has `scripts/ci.sh` (any stack) | `scripts/ci.sh` on the host |
+| Python | On the host, in a per-project venv |
+| Node | Inside the project's AI sandbox container: `npm ci`, then the `lint`, `typecheck` and `test` scripts that `package.json` defines |
+| Go, Rust | On the host |
+
+The Node gate needs `.ai/docker-compose.yml` with the `claude-code` service
+(`dtl ai attach`). Without it the gate fails; it never falls back to the host.
+
 ## What Gets Generated
 
 ```

@@ -1362,3 +1362,29 @@ devtools' own test suite must not touch the real machine. Found on hub 2026-09-2
 - [x] Tests assert the exact headers and body for each event type, against a local HTTP server (real request, not a mocked urlopen)
 - [x] All tests pass
 - [x] Lint clean
+
+## Feature: node-gate-in-sandbox
+
+**Branch:** `feature/node-gate-in-sandbox`
+**Depends on:** none
+**Status:** Merged (#99)
+**Requires:** ai
+
+### Goal
+
+`dtl workflow` can run a Node project overnight without running third-party code on the host. Today `_run_lint_and_tests` runs `npm run lint` and `npm test` on the host for any project with `package.json`: it fails on a clean checkout (no `node_modules`), and when the AI sandbox has left `node_modules` in the shared workspace it executes those packages on the host, outside the sandbox. Found 2026-12-16 while setting up the first Node project.
+
+### Acceptance Criteria
+
+- [x] For a project with `package.json` and no `scripts/ci.sh`, the pre-push gate runs `npm ci` then the project's `lint`, `typecheck` (if defined) and `test` scripts **inside the project's AI sandbox container** (the same compose service `dtl ai run` uses), never on the host
+- [x] A missing script is skipped with a log line; a failing script fails the gate with its output in the workflow log
+- [x] The host never runs `npm`, `npx` or `node` for the gate; a test with a fake `docker` and a fake `npm` on PATH asserts the host `npm` is never called and the container command line is as expected
+- [x] Python, Go and Rust stacks are unchanged (their existing tests pass)
+- [x] Docs: the README's workflow section says where each stack's gate runs
+- [x] All tests pass
+- [x] Lint clean
+
+### Notes
+
+The sandbox image tag `ai-claude-code:latest` is shared by every project's `.ai` compose, and hub's radar and triage run it; don't change the image for this. Install per-run tools inside the throwaway container instead.
+

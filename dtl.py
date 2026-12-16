@@ -105,7 +105,7 @@ STACKS: dict[str, dict] = {
         """),
         "dockerfile_run": ("RUN pip install --no-cache-dir --upgrade pip"),
         "ci_setup": textwrap.dedent("""\
-              - uses: actions/setup-python@v5
+              - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
                 with:
                   python-version: "3.12"
               - name: Run CI
@@ -113,7 +113,7 @@ STACKS: dict[str, dict] = {
         """),
         "claude_linter": "ruff check . && ruff format --check .",
         "security_audit_step": textwrap.dedent("""\
-            - uses: actions/setup-python@v5
+            - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
               with:
                 python-version: "3.12"
             - name: Dependency audit (pip-audit)
@@ -159,7 +159,7 @@ STACKS: dict[str, dict] = {
         """),
         "dockerfile_run": "# npm install happens via devcontainer postCreateCommand",
         "ci_setup": textwrap.dedent("""\
-              - uses: actions/setup-node@v4
+              - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
                 with:
                   node-version: "22"
               - run: npm ci
@@ -168,7 +168,7 @@ STACKS: dict[str, dict] = {
         """),
         "claude_linter": "npx eslint . && npx prettier --check .",
         "security_audit_step": textwrap.dedent("""\
-            - uses: actions/setup-node@v4
+            - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
               with:
                 node-version: "22"
             - name: Dependency audit (npm)
@@ -205,7 +205,7 @@ STACKS: dict[str, dict] = {
         """),
         "dockerfile_run": "# go mod download happens at build or postCreate",
         "ci_setup": textwrap.dedent("""\
-              - uses: actions/setup-go@v5
+              - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
                 with:
                   go-version: "1.23"
               - run: go vet ./...
@@ -828,13 +828,13 @@ jobs:
   lint-and-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 {ci_setup}
 
   shellcheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Shellcheck
         run: |
           mapfile -t scripts < <(find . -name "*.sh" ! -path "./.git/*" ! -path "./.ai/*")
@@ -844,7 +844,7 @@ jobs:
   security-scan:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # gitleaks CLI against the working tree, unpacked to /tmp: the runner user
       # cannot write /usr/local/bin. Same form as atrade's green CI.
       - name: Secret scan (gitleaks)
@@ -888,7 +888,7 @@ _CI_YML_SCAFFOLD = textwrap.dedent("""\
       lint-and-test:
         runs-on: ubuntu-latest
         steps:
-          - uses: actions/checkout@v4
+          - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
           - name: Detect Python source
             id: pycheck
@@ -899,7 +899,7 @@ _CI_YML_SCAFFOLD = textwrap.dedent("""\
                 echo "found=false" >> "$GITHUB_OUTPUT"
               fi
 
-          - uses: actions/setup-python@v5
+          - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
             if: steps.pycheck.outputs.found == 'true'
             with:
               python-version: "3.12"
@@ -965,7 +965,7 @@ def make_cd_workflow(name: str) -> str:
           release:
             runs-on: ubuntu-latest
             steps:
-              - uses: actions/checkout@v4
+              - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
                 with:
                   fetch-depth: 0
 
@@ -4168,6 +4168,47 @@ def _sandbox_tooling_note(project_dir: Path) -> str:
     return note + "\n\n"
 
 
+def _node_gate_steps(project_dir: Path) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """Return the Node gate's (label, argv) steps and its skip messages.
+
+    package.json is only parsed here, never executed. No steps means it could
+    not be read or parsed, and the caller must fail the gate.
+    """
+    try:
+        data = json.loads((project_dir / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], []
+    scripts = data.get("scripts", {}) if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return [], []
+
+    steps = [("install (npm ci)", ["npm", "ci"])]
+    skipped: list[str] = []
+    for label, script in (("lint", "lint"), ("typecheck", "typecheck"), ("test", "test")):
+        if script in scripts:
+            steps.append((f"{label} (npm run {script})", ["npm", "run", script]))
+        else:
+            skipped.append(f"skipped: no '{script}' script in package.json")
+    return steps, skipped
+
+
+def _sandbox_cmd(project_dir: Path, argv: list[str]) -> list[str]:
+    """Wrap argv to run in the project's AI sandbox (the `dtl ai run` service)."""
+    return [
+        "docker",
+        "compose",
+        "-f",
+        str(project_dir / ".ai" / "docker-compose.yml"),
+        "run",
+        "--rm",
+        "-T",
+        "--entrypoint",
+        argv[0],
+        "claude-code",
+        *argv[1:],
+    ]
+
+
 def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
     """Run lint and tests in the project. Returns (passed, output)."""
     python_project = _is_python_project(project_dir)
@@ -4248,10 +4289,40 @@ def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
             ("test (pytest --tb=short)", ["pytest", "--tb=short"]),
         ]
     elif (project_dir / "package.json").exists():
-        steps = [
-            ("lint (npm run lint)", ["npm", "run", "lint"]),
-            ("test (npm test)", ["npm", "test"]),
-        ]
+        # Node runs third-party code (install scripts, node_modules), so it only
+        # ever runs inside the sandbox. There is no host fallback.
+        if not (project_dir / ".ai" / "docker-compose.yml").exists():
+            return False, (
+                "=== node gate ===\n.ai/docker-compose.yml not found: the Node gate only runs "
+                "inside the AI sandbox. Run `dtl ai attach` in this project."
+            )
+        node_steps, skipped = _node_gate_steps(project_dir)
+        if not node_steps:
+            return False, (
+                '=== node gate ===\nCould not parse package.json (or its "scripts" '
+                "is not an object)."
+            )
+        for message in skipped:
+            logging.getLogger("dtl.workflow").info(message)
+        output_parts.extend(skipped)
+        env = _compose_env(project_dir)
+        for label, argv in node_steps:
+            try:
+                result = subprocess.run(
+                    _sandbox_cmd(project_dir, argv),
+                    cwd=project_dir,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=env,
+                )
+            except FileNotFoundError:
+                output_parts.append("docker not found: the Node gate needs the AI sandbox.")
+                return False, "\n".join(output_parts)
+            output_parts.append(f"=== {label} (sandbox) ===\n{result.stdout}{result.stderr}")
+            if result.returncode != 0:
+                return False, "\n".join(output_parts)
+        return True, "\n".join(output_parts)
     elif (project_dir / "go.mod").exists():
         steps = [
             ("lint (golangci-lint run)", ["golangci-lint", "run"]),
