@@ -4168,6 +4168,47 @@ def _sandbox_tooling_note(project_dir: Path) -> str:
     return note + "\n\n"
 
 
+def _node_gate_steps(project_dir: Path) -> tuple[list[tuple[str, list[str]]], list[str]]:
+    """Return the Node gate's (label, argv) steps and its skip messages.
+
+    package.json is only parsed here, never executed. No steps means it could
+    not be read or parsed, and the caller must fail the gate.
+    """
+    try:
+        data = json.loads((project_dir / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], []
+    scripts = data.get("scripts", {}) if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return [], []
+
+    steps = [("install (npm ci)", ["npm", "ci"])]
+    skipped: list[str] = []
+    for label, script in (("lint", "lint"), ("typecheck", "typecheck"), ("test", "test")):
+        if script in scripts:
+            steps.append((f"{label} (npm run {script})", ["npm", "run", script]))
+        else:
+            skipped.append(f"skipped: no '{script}' script in package.json")
+    return steps, skipped
+
+
+def _sandbox_cmd(project_dir: Path, argv: list[str]) -> list[str]:
+    """Wrap argv to run in the project's AI sandbox (the `dtl ai run` service)."""
+    return [
+        "docker",
+        "compose",
+        "-f",
+        str(project_dir / ".ai" / "docker-compose.yml"),
+        "run",
+        "--rm",
+        "-T",
+        "--entrypoint",
+        argv[0],
+        "claude-code",
+        *argv[1:],
+    ]
+
+
 def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
     """Run lint and tests in the project. Returns (passed, output)."""
     python_project = _is_python_project(project_dir)
@@ -4248,10 +4289,40 @@ def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
             ("test (pytest --tb=short)", ["pytest", "--tb=short"]),
         ]
     elif (project_dir / "package.json").exists():
-        steps = [
-            ("lint (npm run lint)", ["npm", "run", "lint"]),
-            ("test (npm test)", ["npm", "test"]),
-        ]
+        # Node runs third-party code (install scripts, node_modules), so it only
+        # ever runs inside the sandbox. There is no host fallback.
+        if not (project_dir / ".ai" / "docker-compose.yml").exists():
+            return False, (
+                "=== node gate ===\n.ai/docker-compose.yml not found: the Node gate only runs "
+                "inside the AI sandbox. Run `dtl ai attach` in this project."
+            )
+        node_steps, skipped = _node_gate_steps(project_dir)
+        if not node_steps:
+            return False, (
+                '=== node gate ===\nCould not parse package.json (or its "scripts" '
+                "is not an object)."
+            )
+        for message in skipped:
+            logging.getLogger("dtl.workflow").info(message)
+        output_parts.extend(skipped)
+        env = _compose_env(project_dir)
+        for label, argv in node_steps:
+            try:
+                result = subprocess.run(
+                    _sandbox_cmd(project_dir, argv),
+                    cwd=project_dir,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=env,
+                )
+            except FileNotFoundError:
+                output_parts.append("docker not found: the Node gate needs the AI sandbox.")
+                return False, "\n".join(output_parts)
+            output_parts.append(f"=== {label} (sandbox) ===\n{result.stdout}{result.stderr}")
+            if result.returncode != 0:
+                return False, "\n".join(output_parts)
+        return True, "\n".join(output_parts)
     elif (project_dir / "go.mod").exists():
         steps = [
             ("lint (golangci-lint run)", ["golangci-lint", "run"]),

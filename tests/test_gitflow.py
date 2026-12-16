@@ -127,14 +127,14 @@ class TestRunLintAndTests:
         assert passed  # nothing to check = pass
 
     def test_node_project_detected(self, tmp_path):
-        (tmp_path / "package.json").write_text("{}")
+        (tmp_path / "package.json").write_text('{"scripts": {"lint": "x", "test": "x"}}')
+        (tmp_path / ".ai").mkdir()
+        (tmp_path / ".ai" / "docker-compose.yml").write_text("services: {}\n")
         with patch("dtl.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
             passed, _ = _run_lint_and_tests(tmp_path)
         assert passed
-        calls = [c[0][0] for c in mock_run.call_args_list]
-        assert calls[0] == ["npm", "run", "lint"]
-        assert calls[1] == ["npm", "test"]
+        assert all(c[0][0][0] != "npm" for c in mock_run.call_args_list)
 
 
 # ---------------------------------------------------------------------------
