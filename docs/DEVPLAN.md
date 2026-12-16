@@ -1367,7 +1367,7 @@ devtools' own test suite must not touch the real machine. Found on hub 2026-09-2
 
 **Branch:** `feature/node-gate-in-sandbox`
 **Depends on:** none
-**Status:** Ready (supervised)
+**Status:** In Review
 **Requires:** ai
 
 ### Goal
