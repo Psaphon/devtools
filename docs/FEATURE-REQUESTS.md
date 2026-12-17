@@ -236,3 +236,13 @@ No push, no PR, status ended at "Done" locally but never became "Merged". (Clean
 Recommend option 1 given the ephemeral-workstation constraint. Revisit if dtl ever ships to a long-lived host.
 
 **Bootstrap note.** This is the second iteration of a self-hosting fix. Each time we add capability to the gate, we discover an environment assumption baked into the tool. Keep a short list of "environment assumptions the gate makes" near this code so future fixes don't regress.
+
+## From radar research (2026-12-17)
+
+### Trial a security audit on AI-written changes
+
+In plain terms: A tool that has AI read through a program's code looking for weak spots an attacker could use, then double-checks what it finds. It is like hiring an inspector to check a building's locks and windows.
+
+Problem: code written by AI developers may reach pull requests without a dedicated security review. Idea: use Cloudflare's open-source security-audit skill to review each change, as an optional step in the build and test loop. First step: read the skill's instructions and code, then run it by hand in a sandbox on one recent AI-written change with a spending limit. Record the real findings, false alarms, run time and cost before deciding whether to add it to the loop.
+
+Source: <https://blog.cloudflare.com/new-security-audit-skill/>
