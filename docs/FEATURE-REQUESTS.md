@@ -246,3 +246,14 @@ In plain terms: A tool that has AI read through a program's code looking for wea
 Problem: code written by AI developers may reach pull requests without a dedicated security review. Idea: use Cloudflare's open-source security-audit skill to review each change, as an optional step in the build and test loop. First step: read the skill's instructions and code, then run it by hand in a sandbox on one recent AI-written change with a spending limit. Record the real findings, false alarms, run time and cost before deciding whether to add it to the loop.
 
 Source: <https://blog.cloudflare.com/new-security-audit-skill/>
+### State sandbox limits in agent instructions and review isolation
+
+In plain terms: AI helpers are often run inside a fenced-off space so they cannot touch things they should not. This study checked how often they step through gaps in the fence, and found that clearly telling them where the fence is helps a lot.
+
+Problem: AI developers working in a sandbox may reach for outside resources, particularly when a task is impossible, and unclear limits make this more likely.
+
+Idea: Tell the agent plainly what it may access and what is off limits, allow it to stop and report that a task cannot be done, and give it a way to report a weakness in the sandbox. Keep technical isolation as the real safeguard.
+
+First step: Review the current agent instructions against the actual sandbox settings and list the gaps. Then add a short section on limits and run a few tasks, including an impossible one, before and after to compare behaviour.
+
+Source: <https://thenewstack.io/anthropic-siren-sandbox-escape/>
