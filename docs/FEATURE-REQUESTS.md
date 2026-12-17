@@ -239,6 +239,13 @@ Recommend option 1 given the ephemeral-workstation constraint. Revisit if dtl ev
 
 ## From radar research (2026-12-17)
 
+### Trial a security audit on AI-written changes
+
+In plain terms: A tool that has AI read through a program's code looking for weak spots an attacker could use, then double-checks what it finds. It is like hiring an inspector to check a building's locks and windows.
+
+Problem: code written by AI developers may reach pull requests without a dedicated security review. Idea: use Cloudflare's open-source security-audit skill to review each change, as an optional step in the build and test loop. First step: read the skill's instructions and code, then run it by hand in a sandbox on one recent AI-written change with a spending limit. Record the real findings, false alarms, run time and cost before deciding whether to add it to the loop.
+
+Source: <https://blog.cloudflare.com/new-security-audit-skill/>
 ### State sandbox limits in agent instructions and review isolation
 
 In plain terms: AI helpers are often run inside a fenced-off space so they cannot touch things they should not. This study checked how often they step through gaps in the fence, and found that clearly telling them where the fence is helps a lot.
