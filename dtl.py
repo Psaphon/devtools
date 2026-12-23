@@ -45,6 +45,7 @@ import logging
 import os
 import re
 import select
+import shlex
 import stat
 import subprocess
 import sys
@@ -4221,37 +4222,6 @@ def _has_dev_extra(project_dir: Path) -> bool:
     return "dev" in data.get("project", {}).get("optional-dependencies", {})
 
 
-def _project_venv(project_dir: Path) -> Path:
-    """Return the per-project venv path, creating the venv if missing.
-
-    Lives under $XDG_CACHE_HOME/dtl/venvs (never inside the project directory),
-    keyed by project name plus a short hash of the absolute path.
-    """
-    resolved = project_dir.resolve()
-    xdg = os.environ.get("XDG_CACHE_HOME", "")
-    cache = Path(xdg) if xdg else Path.home() / ".cache"
-    digest = hashlib.sha256(str(resolved).encode()).hexdigest()[:8]
-    venv = cache / "dtl" / "venvs" / f"{resolved.name}-{digest}"
-    if not (venv / "bin" / "python").exists():
-        venv.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run(
-            [sys.executable, "-m", "venv", str(venv)],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    return venv
-
-
-def _venv_env(venv: Path) -> dict[str, str]:
-    """Environment that activates ``venv`` (no PEP 668 override)."""
-    env = os.environ.copy()
-    env["VIRTUAL_ENV"] = str(venv)
-    env["PATH"] = f"{venv / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    env.pop("PIP_BREAK_SYSTEM_PACKAGES", None)
-    return env
-
-
 def _sandbox_tooling_note(project_dir: Path) -> str:
     """Prompt preamble telling the sandboxed AI how to get lint/test tools."""
     if not _is_python_project(project_dir):
@@ -4297,8 +4267,14 @@ def _node_gate_steps(project_dir: Path) -> tuple[list[tuple[str, list[str]]], li
     return steps, skipped
 
 
-def _sandbox_cmd(project_dir: Path, argv: list[str]) -> list[str]:
-    """Wrap argv to run in the project's AI sandbox (the `dtl ai run` service)."""
+def _sandbox_cmd(
+    project_dir: Path, argv: list[str], env: dict[str, str] | None = None
+) -> list[str]:
+    """Wrap argv to run in the project's AI sandbox (the `dtl ai run` service).
+
+    ``env`` is passed into the container as ``-e NAME=VALUE`` flags.
+    """
+    env_flags = [flag for k, v in (env or {}).items() for flag in ("-e", f"{k}={v}")]
     return [
         "docker",
         "compose",
@@ -4308,6 +4284,7 @@ def _sandbox_cmd(project_dir: Path, argv: list[str]) -> list[str]:
         "--rm",
         "-T",
         *_git_guard_mounts(project_dir),
+        *env_flags,
         "--entrypoint",
         argv[0],
         "claude-code",
@@ -4315,93 +4292,151 @@ def _sandbox_cmd(project_dir: Path, argv: list[str]) -> list[str]:
     ]
 
 
-def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
-    """Run lint and tests in the project. Returns (passed, output)."""
-    python_project = _is_python_project(project_dir)
-    venv_env: dict[str, str] | None = None
-    if python_project:
-        try:
-            venv = _project_venv(project_dir)
-        except (OSError, subprocess.CalledProcessError) as exc:
-            detail = getattr(exc, "stderr", "") or str(exc)
-            return False, f"=== venv ===\nCould not create project venv: {detail}"
-        venv_env = _venv_env(venv)
+def _run_sandbox_step(
+    project_dir: Path,
+    label: str,
+    argv: list[str],
+    output_parts: list[str],
+    env: dict[str, str] | None = None,
+) -> tuple[bool, int]:
+    """Run one labelled gate step in the sandbox, guarded. Returns (ok, exit code).
 
-    # When a generated scripts/ci.sh exists it is the single source of truth for
-    # lint/format/test — the same script that ci.yml invokes.  Run it directly so
-    # the two callers cannot drift; it installs from the project's own declaration.
+    Appends the step's output to ``output_parts`` under a ``(sandbox)`` label.
+    A git-guard trip or a missing docker fails the step.
+    """
+    guard_snapshot = _git_guard_snapshot(project_dir)
+    try:
+        result = subprocess.run(
+            _sandbox_cmd(project_dir, argv, env),
+            cwd=project_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            env=_compose_env(project_dir),
+        )
+    except FileNotFoundError:
+        output_parts.append("docker not found: the gate needs the AI sandbox.")
+        return False, 127
+    finally:
+        tampered = _git_guard_enforce(project_dir, guard_snapshot)
+    if tampered:
+        output_parts.append(
+            f"=== {label} (sandbox) ===\ngit guard: the sandbox changed "
+            + ", ".join(f".git/{c}" for c in tampered)
+            + " (restored); exit code "
+            + str(GIT_GUARD_EXIT)
+        )
+        return False, GIT_GUARD_EXIT
+    output_parts.append(f"=== {label} (sandbox) ===\n{result.stdout}{result.stderr}")
+    return result.returncode == 0, result.returncode
+
+
+def _sandbox_venv_script(project_dir: Path, body: str) -> tuple[str, dict[str, str]]:
+    """Bash script that creates/activates the container venv, then runs ``body``."""
+    venv = f"/home/claude/.venvs/{project_dir.name}"
+    script = (
+        f"set -e; V={shlex.quote(venv)}; "
+        '[ -x "$V/bin/python" ] || { mkdir -p "$(dirname "$V")"; python3 -m venv "$V"; }; '
+        'export PATH="$V/bin:$PATH"; cd /workspace; ' + body
+    )
+    return script, {"VIRTUAL_ENV": venv}
+
+
+def _python_gate(project_dir: Path, output_parts: list[str]) -> bool:
     ci_sh = project_dir / "scripts" / "ci.sh"
     if ci_sh.exists():
-        result = subprocess.run(
-            ["bash", str(ci_sh)],
-            cwd=project_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=venv_env,
+        # scripts/ci.sh is the single source of truth, shared with ci.yml.
+        script, env = _sandbox_venv_script(project_dir, "bash scripts/ci.sh")
+        ok, _ = _run_sandbox_step(
+            project_dir, "ci (bash scripts/ci.sh)", ["bash", "-c", script], output_parts, env
         )
-        return result.returncode == 0, result.stdout + result.stderr
+        return ok
 
-    # Fall back to the legacy per-stack behaviour for projects without scripts/ci.sh
-    # (existing scaffolded repos that predate this feature keep working unchanged).
-    output_parts: list[str] = []
+    if _has_dev_extra(project_dir):
+        target = ["-e", ".[dev]"]
+    elif (project_dir / "requirements.txt").exists():
+        target = ["-r", "requirements.txt"]
+    else:
+        target = ["-e", "."]
+    install = " ".join(
+        shlex.quote(a) for a in ["pip", "install", "--quiet", *target, f"ruff=={RUFF_VERSION}"]
+    )
 
-    if python_project and venv_env is not None:
-        venv_python = str(Path(venv_env["VIRTUAL_ENV"]) / "bin" / "python")
-        if _has_dev_extra(project_dir):
-            target = ["-e", ".[dev]"]
-        elif (project_dir / "requirements.txt").exists():
-            target = ["-r", "requirements.txt"]
-        else:
-            target = ["-e", "."]
-        pip_cmd = [
-            venv_python,
-            "-m",
-            "pip",
-            "install",
-            "--quiet",
-            *target,
-            f"ruff=={RUFF_VERSION}",
-        ]
-        pip_result = subprocess.run(
-            pip_cmd,
-            cwd=project_dir,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=venv_env,
+    def step(label: str, body: str) -> tuple[bool, int]:
+        script, env = _sandbox_venv_script(project_dir, body)
+        return _run_sandbox_step(project_dir, label, ["bash", "-c", script], output_parts, env)
+
+    ok, _ = step("pip install", install)
+    if not ok:
+        return False
+    ok, _ = step("pytest probe", "python -c 'import pytest'")
+    if not ok:
+        output_parts.append(
+            "pytest is not installed after installing the project's own declaration "
+            f"({' '.join(target)}). Declare it in the project's dev extra "
+            "(pyproject.toml [project.optional-dependencies] dev) or requirements.txt."
         )
-        output_parts.append(f"=== pip install ===\n{pip_result.stdout}{pip_result.stderr}")
-        if pip_result.returncode != 0:
-            return False, "\n".join(output_parts)
+        return False
+    for label, body in (
+        ("lint (ruff check .)", "ruff check ."),
+        ("test (pytest --tb=short)", "pytest --tb=short"),
+    ):
+        ok, _ = step(label, body)
+        if not ok:
+            return False
+    return True
 
-        probe = subprocess.run(
-            [venv_python, "-c", "import pytest"],
-            cwd=project_dir,
-            capture_output=True,
-            check=False,
-            env=venv_env,
+
+def _toolchain_gate(
+    project_dir: Path, steps: list[tuple[str, list[str]]], output_parts: list[str]
+) -> bool:
+    """Run Go/Rust steps in the sandbox; fail clearly when the image lacks the tool."""
+    for label, argv in steps:
+        tool = shlex.quote(argv[0])
+        probe = f"command -v {tool} >/dev/null 2>&1"
+        ok, _ = _run_sandbox_step(
+            project_dir, f"toolchain ({argv[0]})", ["bash", "-c", probe], output_parts
         )
-        if probe.returncode != 0:
+        if not ok:
             output_parts.append(
-                "pytest is not installed after installing the project's own declaration "
-                f"({' '.join(target)}). Declare it in the project's dev extra "
-                "(pyproject.toml [project.optional-dependencies] dev) or requirements.txt."
+                f"{argv[0]} is not installed in the AI sandbox image, so the gate cannot "
+                f"run '{label}'. The gate never falls back to the host; add the toolchain "
+                "to the sandbox image."
             )
-            return False, "\n".join(output_parts)
+            return False
+        ok, _ = _run_sandbox_step(project_dir, label, argv, output_parts)
+        if not ok:
+            return False
+    return True
 
-        steps = [
-            ("lint (ruff check .)", ["ruff", "check", "."]),
-            ("test (pytest --tb=short)", ["pytest", "--tb=short"]),
-        ]
+
+def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
+    """Run lint and tests in the project's AI sandbox. Returns (passed, output).
+
+    Every stack runs inside the sandbox (AI-written code never executes on the
+    host); there is no host fallback.
+    """
+    output_parts: list[str] = []
+    if _is_python_project(project_dir):
+        stack = "python"
     elif (project_dir / "package.json").exists():
-        # Node runs third-party code (install scripts, node_modules), so it only
-        # ever runs inside the sandbox. There is no host fallback.
-        if not (project_dir / ".ai" / "docker-compose.yml").exists():
-            return False, (
-                "=== node gate ===\n.ai/docker-compose.yml not found: the Node gate only runs "
-                "inside the AI sandbox. Run `dtl ai attach` in this project."
-            )
+        stack = "node"
+    elif (project_dir / "go.mod").exists():
+        stack = "go"
+    elif (project_dir / "Cargo.toml").exists():
+        stack = "rust"
+    else:
+        return True, ""
+
+    if not (project_dir / ".ai" / "docker-compose.yml").exists():
+        return False, (
+            f"=== {stack} gate ===\n.ai/docker-compose.yml not found: the gate only runs "
+            "inside the AI sandbox. Run `dtl ai attach` in this project."
+        )
+
+    if stack == "python":
+        ok = _python_gate(project_dir, output_parts)
+    elif stack == "node":
         node_steps, skipped = _node_gate_steps(project_dir)
         if not node_steps:
             return False, (
@@ -4411,57 +4446,30 @@ def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
         for message in skipped:
             logging.getLogger("dtl.workflow").info(message)
         output_parts.extend(skipped)
-        env = _compose_env(project_dir)
+        ok = True
         for label, argv in node_steps:
-            guard_snapshot = _git_guard_snapshot(project_dir)
-            try:
-                result = subprocess.run(
-                    _sandbox_cmd(project_dir, argv),
-                    cwd=project_dir,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    env=env,
-                )
-            except FileNotFoundError:
-                output_parts.append("docker not found: the Node gate needs the AI sandbox.")
-                return False, "\n".join(output_parts)
-            finally:
-                tampered = _git_guard_enforce(project_dir, guard_snapshot)
-            if tampered:
-                output_parts.append(
-                    f"=== {label} (sandbox) ===\ngit guard: the sandbox changed "
-                    + ", ".join(f".git/{c}" for c in tampered)
-                    + " (restored); exit code "
-                    + str(GIT_GUARD_EXIT)
-                )
-                return False, "\n".join(output_parts)
-            output_parts.append(f"=== {label} (sandbox) ===\n{result.stdout}{result.stderr}")
-            if result.returncode != 0:
-                return False, "\n".join(output_parts)
-        return True, "\n".join(output_parts)
-    elif (project_dir / "go.mod").exists():
-        steps = [
-            ("lint (golangci-lint run)", ["golangci-lint", "run"]),
-            ("test (go test ./...)", ["go", "test", "./..."]),
-        ]
-    elif (project_dir / "Cargo.toml").exists():
-        steps = [
-            ("lint (cargo clippy)", ["cargo", "clippy"]),
-            ("test (cargo test)", ["cargo", "test"]),
-        ]
-    else:
-        steps = []
-
-    for label, cmd in steps:
-        result = subprocess.run(
-            cmd, cwd=project_dir, capture_output=True, text=True, check=False, env=venv_env
+            ok, _ = _run_sandbox_step(project_dir, label, argv, output_parts)
+            if not ok:
+                break
+    elif stack == "go":
+        ok = _toolchain_gate(
+            project_dir,
+            [
+                ("lint (golangci-lint run)", ["golangci-lint", "run"]),
+                ("test (go test ./...)", ["go", "test", "./..."]),
+            ],
+            output_parts,
         )
-        output_parts.append(f"=== {label} ===\n{result.stdout}{result.stderr}")
-        if result.returncode != 0:
-            return False, "\n".join(output_parts)
-
-    return True, "\n".join(output_parts)
+    else:
+        ok = _toolchain_gate(
+            project_dir,
+            [
+                ("lint (cargo clippy)", ["cargo", "clippy"]),
+                ("test (cargo test)", ["cargo", "test"]),
+            ],
+            output_parts,
+        )
+    return ok, "\n".join(output_parts)
 
 
 def _git_push_branch(project_dir: Path, branch: str) -> bool:

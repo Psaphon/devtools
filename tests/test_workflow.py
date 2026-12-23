@@ -911,76 +911,61 @@ class TestCmdWorkflowStatus:
 
 
 class TestRunLintAndTestsPipInstall:
-    """Unit tests for the editable install step in _run_lint_and_tests."""
+    """Unit tests for the install step in _run_lint_and_tests (runs in the sandbox)."""
+
+    @staticmethod
+    def _sandbox(tmp_path):
+        (tmp_path / ".ai").mkdir()
+        (tmp_path / ".ai" / "docker-compose.yml").write_text("services: {}\n")
+
+    def _run(self, tmp_path, returncode_for=lambda script: 0, stderr=""):
+        scripts = []
+
+        def fake_run(cmd, **kwargs):
+            script = cmd[-1]
+            scripts.append(script)
+            rc = returncode_for(script)
+            return MagicMock(returncode=rc, stdout="", stderr=stderr if rc else "")
+
+        with patch("dtl.subprocess.run", side_effect=fake_run):
+            result = _run_lint_and_tests(tmp_path)
+        return result, scripts
 
     def test_pyproject_present_triggers_pip_install(self, tmp_path):
-        """When pyproject.toml exists, pip install is invoked before tests."""
         (tmp_path / "pyproject.toml").write_text("[project]\nname = 'test'\n")
+        self._sandbox(tmp_path)
+        (passed, _), scripts = self._run(tmp_path)
+        assert passed
+        pip = [s for s in scripts if "pip install" in s]
+        assert len(pip) == 1
+        assert "--break-system-packages" not in pip[0]
+        assert f"ruff=={RUFF_VERSION}" in pip[0]
 
-        pip_calls = []
-
-        def fake_run(cmd, **kwargs):
-            if "pip" in cmd:
-                pip_calls.append(list(cmd))
-            return MagicMock(returncode=0, stdout="", stderr="")
-
-        with patch("dtl.subprocess.run", side_effect=fake_run):
-            _run_lint_and_tests(tmp_path)
-
-        assert pip_calls, "Expected at least one pip install call"
-        assert any("pip" in " ".join(c) for c in pip_calls)
-        assert all("--break-system-packages" not in c for c in pip_calls)
-        assert any(f"ruff=={RUFF_VERSION}" in c for c in pip_calls)
-
-    def test_no_pyproject_skips_pip_install(self, tmp_path):
-        """When no pyproject.toml, pip install is never called."""
+    def test_no_python_project_skips_pip_install(self, tmp_path):
         (tmp_path / "package.json").write_text('{"name": "test"}')
-
-        pip_calls = []
-
-        def fake_run(cmd, **kwargs):
-            if "pip" in " ".join(str(c) for c in cmd):
-                pip_calls.append(list(cmd))
-            return MagicMock(returncode=0, stdout="", stderr="")
-
-        with patch("dtl.subprocess.run", side_effect=fake_run):
-            _run_lint_and_tests(tmp_path)
-
-        assert pip_calls == [], f"Expected no pip calls, got: {pip_calls}"
+        self._sandbox(tmp_path)
+        (_, _), scripts = self._run(tmp_path)
+        assert not any("pip" in s for s in scripts)
 
     def test_pip_failure_returns_failed_with_output(self, tmp_path):
-        """When pip install fails (both dev and plain), gate returns failed with output."""
         (tmp_path / "pyproject.toml").write_text("[project]\nname = 'test'\n")
-
-        def fake_run(cmd, **kwargs):
-            if "pip" in " ".join(str(c) for c in cmd):
-                return MagicMock(returncode=1, stdout="", stderr="pip error: no module")
-            return MagicMock(returncode=0, stdout="", stderr="")
-
-        with patch("dtl.subprocess.run", side_effect=fake_run):
-            passed, output = _run_lint_and_tests(tmp_path)
-
+        self._sandbox(tmp_path)
+        (passed, output), _ = self._run(
+            tmp_path, lambda s: 1 if "pip install" in s else 0, "pip error: no module"
+        )
         assert not passed
         assert "pip error" in output
 
     def test_dev_extra_is_installed_when_declared(self, tmp_path):
-        """A project declaring a dev extra is installed with .[dev]."""
         (tmp_path / "pyproject.toml").write_text(
             "[project]\nname = 'test'\n[project.optional-dependencies]\ndev = ['pytest']\n"
         )
-        pip_calls = []
-
-        def fake_run(cmd, **kwargs):
-            if "pip" in " ".join(str(c) for c in cmd):
-                pip_calls.append(list(cmd))
-            return MagicMock(returncode=0, stdout="", stderr="")
-
-        with patch("dtl.subprocess.run", side_effect=fake_run):
-            passed, _ = _run_lint_and_tests(tmp_path)
-
+        self._sandbox(tmp_path)
+        (passed, _), scripts = self._run(tmp_path)
         assert passed
-        assert len(pip_calls) == 1
-        assert ".[dev]" in pip_calls[0]
+        pip = [s for s in scripts if "pip install" in s]
+        assert len(pip) == 1
+        assert ".[dev]" in pip[0]
 
 
 # ---------------------------------------------------------------------------
