@@ -1388,3 +1388,45 @@ devtools' own test suite must not touch the real machine. Found on hub 2026-09-2
 
 The sandbox image tag `ai-claude-code:latest` is shared by every project's `.ai` compose, and hub's radar and triage run it; don't change the image for this. Install per-run tools inside the throwaway container instead.
 
+
+## Feature: sandbox-limits-audit
+
+**Branch:** `feature/sandbox-limits-audit`
+**Depends on:** none
+**Status:** Not Started
+**Requires:** ai
+
+### Goal
+
+Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Anthropic Siren"): research on AI agents found they step outside their sandbox less often when told plainly where its limits are, but that wording never replaces technical isolation. `dtl ai run` and `dtl workflow run` run AI developers with little supervision. Compare what the agent is told with what the sandbox actually enforces, and list every gap.
+
+### Acceptance Criteria
+
+- [ ] `docs/sandbox-limits.md` has one table row per limit: host files the container can read or write (every bind mount and volume), network reach, Linux capabilities and `no-new-privileges`, process/CPU/memory limits, credentials visible inside (Claude login, git, `gh`, SSH), whether the agent can `git push` or call GitHub, and Docker access. Each row gives: what the agent instructions say (quote the file and line, or "unstated"), what is technically enforced (quote the compose/Dockerfile/settings line, or "not enforced"), and a verdict: ok, unstated, or not enforced
+- [ ] The facts come from the files dtl actually ships and uses (`templates/`, the `.ai` scaffold, `settings.json`, the prompt wrapper in `dtl.py`), not from the README
+- [ ] The doc checks the three points from the radar entry: whether the agent is told what it may not reach, whether any instruction pushes it to keep going on an impossible task or implies broad authority, and whether it has a way to report a gap instead of working around it
+- [ ] Each `unstated` or `not enforced` row has a proposed fix (one line each) under "Proposed follow-ups"; no fix is applied in this feature
+- [ ] A test asserts the doc's table lists every bind mount found in the shipped compose template, so the doc cannot silently drift when a mount is added
+- [ ] All tests pass
+- [ ] Lint clean
+
+## Feature: security-audit-skill-trial
+
+**Branch:** `feature/security-audit-skill-trial`
+**Depends on:** none
+**Status:** Held (operator sets the spending cap first)
+**Requires:** both
+
+### Goal
+
+Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source security-audit skill"): an open-source skill that has the coding agent audit code for security flaws, with independent checks of each finding. Find out, with one capped run, whether it finds real flaws in AI-written changes in this fleet at an acceptable cost and noise level, before deciding whether to add it to the loop.
+
+### Acceptance Criteria
+
+- [ ] [HUMAN] The operator sets a spending cap for the trial and picks how it is paid for (Pro allowance or API)
+- [ ] The skill's source is reviewed under the fleet's plugin trust policy (hub `docs/claude-plugins.md`) before it is installed, pinned to a reviewed commit, and run only inside the dtl sandbox
+- [ ] One change-only audit runs on a recent merged AI-written change (the PR is named in the report); the run stays under the cap and records what it cost
+- [ ] `docs/trials/security-audit-skill.md` lists every finding with a by-hand verdict (real, false alarm, or unclear) and the reasoning, then a recommendation: drop it, or add it to the loop (and where)
+- [ ] Nothing is added to the workflow loop in this feature; adopting it is a separate feature
+- [ ] All tests pass
+- [ ] Lint clean
