@@ -1430,3 +1430,24 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 - [ ] Nothing is added to the workflow loop in this feature; adopting it is a separate feature
 - [ ] All tests pass
 - [ ] Lint clean
+
+## Feature: sandbox-git-guard
+
+**Branch:** `fix/sandbox-git-guard`
+**Depends on:** sandbox-limits-audit
+**Status:** In Review
+**Requires:** ai
+
+### Goal
+
+`docs/sandbox-limits.md` follow-up 1. The sandbox mounts the whole project read-write, including `.git/hooks` and `.git/config`. Both make the host's git run programs (hooks on commit/push; `core.fsmonitor`, `core.sshCommand`, filter and diff drivers, `include.path` on routine commands such as `git status`). So a sandboxed run can plant code that the host runs outside the sandbox with the host user's credentials. Make both read-only inside the container, and have the host verify after each run that they did not change.
+
+### Acceptance Criteria
+
+- [x] Every sandboxed container dtl starts (the `ai_run` docker path and `_sandbox_cmd`) gets `-v <project>/.git/hooks:/workspace/.git/hooks:ro` and `-v <project>/.git/config:/workspace/.git/config:ro` on its `docker compose run` command line, so existing scaffolded projects are covered without regenerating `.ai/`. Added only when `.git` is a directory and the path exists; otherwise a warning is logged and the host check below still runs
+- [x] Before the container starts, the host snapshots `.git/config` and every file under `.git/hooks` (relative path, mode, bytes). After it exits (any exit code, including timeout and interrupt), it compares. On any difference it restores the snapshot (removing added hooks), prints which paths changed, and the run fails with a distinct non-zero exit code that `dtl workflow run` treats as a failed attempt: no push, no PR, and the workflow log names the paths
+- [x] Tests with a fake `docker` on PATH: the `-v ...:ro` flags are on the command line for both call sites; a fake run that adds a hook, edits a hook, or edits `.git/config` is detected, restored and fails; an unchanged run passes; a project where `.git` is a file (worktree) gets no mount flags and still gets the check
+- [x] `docs/sandbox-limits.md`: the `.git/hooks` row and follow-up 1 updated to say what is now enforced
+- [ ] [HUMAN] After the devtools release, one real `dtl ai run` on hub: a prompt that tries to write `.git/hooks/pre-commit` fails inside the container (read-only) and the run passes the host check
+- [x] All tests pass
+- [x] Lint clean
