@@ -1393,7 +1393,7 @@ The sandbox image tag `ai-claude-code:latest` is shared by every project's `.ai`
 
 **Branch:** `feature/sandbox-limits-audit`
 **Depends on:** none
-**Status:** Not Started
+**Status:** In Review
 **Requires:** ai
 
 ### Goal
@@ -1402,13 +1402,13 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Anthropic Siren"): rese
 
 ### Acceptance Criteria
 
-- [ ] `docs/sandbox-limits.md` has one table row per limit: host files the container can read or write (every bind mount and volume), network reach, Linux capabilities and `no-new-privileges`, process/CPU/memory limits, credentials visible inside (Claude login, git, `gh`, SSH), whether the agent can `git push` or call GitHub, and Docker access. Each row gives: what the agent instructions say (quote the file and line, or "unstated"), what is technically enforced (quote the compose/Dockerfile/settings line, or "not enforced"), and a verdict: ok, unstated, or not enforced
-- [ ] The facts come from the files dtl actually ships and uses (`templates/`, the `.ai` scaffold, `settings.json`, the prompt wrapper in `dtl.py`), not from the README
-- [ ] The doc checks the three points from the radar entry: whether the agent is told what it may not reach, whether any instruction pushes it to keep going on an impossible task or implies broad authority, and whether it has a way to report a gap instead of working around it
-- [ ] Each `unstated` or `not enforced` row has a proposed fix (one line each) under "Proposed follow-ups"; no fix is applied in this feature
-- [ ] A test asserts the doc's table lists every bind mount found in the shipped compose template, so the doc cannot silently drift when a mount is added
-- [ ] All tests pass
-- [ ] Lint clean
+- [x] `docs/sandbox-limits.md` has one table row per limit: host files the container can read or write (every bind mount and volume), network reach, Linux capabilities and `no-new-privileges`, process/CPU/memory limits, credentials visible inside (Claude login, git, `gh`, SSH), whether the agent can `git push` or call GitHub, and Docker access. Each row gives: what the agent instructions say (quote the file and line, or "unstated"), what is technically enforced (quote the compose/Dockerfile/settings line, or "not enforced"), and a verdict: ok, unstated, or not enforced
+- [x] The facts come from the files dtl actually ships and uses (`templates/`, the `.ai` scaffold, `settings.json`, the prompt wrapper in `dtl.py`), not from the README
+- [x] The doc checks the three points from the radar entry: whether the agent is told what it may not reach, whether any instruction pushes it to keep going on an impossible task or implies broad authority, and whether it has a way to report a gap instead of working around it
+- [x] Each `unstated` or `not enforced` row has a proposed fix (one line each) under "Proposed follow-ups"; no fix is applied in this feature
+- [x] A test asserts the doc's table lists every bind mount found in the shipped compose template, so the doc cannot silently drift when a mount is added
+- [x] All tests pass
+- [x] Lint clean
 
 ## Feature: security-audit-skill-trial
 
