@@ -134,7 +134,10 @@ def test_run_lint_and_tests_uses_ci_sh_when_present(tmp_path):
         passed, _output = _run_lint_and_tests(tmp_path)
 
     assert passed
-    called_cmd = mock_run.call_args_list[0][0][0]
+    cmds = [c[0][0] for c in mock_run.call_args_list]
+    # _compose_env may read the repo's git identity first; that is the only host call.
+    assert all(c[:2] == ["docker", "compose"] or c[0] == "git" for c in cmds), cmds
+    called_cmd = next(c for c in cmds if c[0] != "git")
     assert called_cmd[:2] == ["docker", "compose"], "ci.sh must run in the sandbox"
     assert called_cmd[-1].endswith("bash scripts/ci.sh")
 
@@ -166,7 +169,10 @@ def test_ci_parity_enforced_by_structure(tmp_path):
         mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
         _run_lint_and_tests(project_dir)
 
-    called_cmd = mock_run.call_args_list[0][0][0]
+    cmds = [c[0][0] for c in mock_run.call_args_list]
+    # _compose_env may read the repo's git identity first; that is the only host call.
+    assert all(c[:2] == ["docker", "compose"] or c[0] == "git" for c in cmds), cmds
+    called_cmd = next(c for c in cmds if c[0] != "git")
     assert called_cmd[:2] == ["docker", "compose"], "the gate must run in the sandbox"
     assert "bash scripts/ci.sh" in called_cmd[-1], f"must invoke ci.sh, got {called_cmd[-1]!r}"
 
