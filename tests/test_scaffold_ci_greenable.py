@@ -125,15 +125,18 @@ def test_run_lint_and_tests_uses_ci_sh_when_present(tmp_path):
     ci_sh.write_text("#!/usr/bin/env bash\nset -euo pipefail\nexit 0\n")
     ci_sh.chmod(0o755)
 
+    (tmp_path / "pyproject.toml").write_text("[project]\nname='t'\n")
+    (tmp_path / ".ai").mkdir()
+    (tmp_path / ".ai" / "docker-compose.yml").write_text("services: {}\n")
+
     with patch("dtl.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stdout="ok\n", stderr="")
         passed, _output = _run_lint_and_tests(tmp_path)
 
     assert passed
     called_cmd = mock_run.call_args_list[0][0][0]
-    assert called_cmd == ["bash", str(ci_sh)], (
-        f"_run_lint_and_tests must call ['bash', '<ci.sh>'], got {called_cmd!r}"
-    )
+    assert called_cmd[:2] == ["docker", "compose"], "ci.sh must run in the sandbox"
+    assert called_cmd[-1].endswith("bash scripts/ci.sh")
 
 
 def test_run_lint_and_tests_falls_back_without_ci_sh(tmp_path):
@@ -156,17 +159,16 @@ def test_ci_parity_enforced_by_structure(tmp_path):
     ci_yml = (project_dir / ".github" / "workflows" / "ci.yml").read_text()
     assert "bash scripts/ci.sh" in ci_yml, "ci.yml must call scripts/ci.sh"
 
-    # _run_lint_and_tests also calls the same script
-    with (
-        patch("dtl._project_venv", return_value=tmp_path / "venv"),
-        patch("dtl.subprocess.run") as mock_run,
-    ):
+    # _run_lint_and_tests also calls the same script, inside the sandbox
+    (project_dir / ".ai").mkdir()
+    (project_dir / ".ai" / "docker-compose.yml").write_text("services: {}\n")
+    with patch("dtl.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
         _run_lint_and_tests(project_dir)
 
     called_cmd = mock_run.call_args_list[0][0][0]
-    assert called_cmd[0] == "bash", "_run_lint_and_tests must use bash"
-    assert "ci.sh" in called_cmd[1], f"_run_lint_and_tests must invoke ci.sh, got {called_cmd[1]!r}"
+    assert called_cmd[:2] == ["docker", "compose"], "the gate must run in the sandbox"
+    assert "bash scripts/ci.sh" in called_cmd[-1], f"must invoke ci.sh, got {called_cmd[-1]!r}"
 
 
 # ---------------------------------------------------------------------------

@@ -101,26 +101,37 @@ class TestFindFeatureForBranch:
 
 
 class TestRunLintAndTests:
+    @staticmethod
+    def _sandbox(tmp_path):
+        (tmp_path / ".ai").mkdir()
+        (tmp_path / ".ai" / "docker-compose.yml").write_text("services: {}\n")
+
     def test_python_project_detected(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("[project]\nname='test'\n")
+        self._sandbox(tmp_path)
         with patch("dtl.subprocess.run") as mock_run:
             mock_run.return_value = MagicMock(returncode=0, stdout="ok", stderr="")
             passed, _output = _run_lint_and_tests(tmp_path)
         assert passed
-        assert mock_run.call_count == 5  # venv + pip install + pytest probe + lint + test
+        cmds = [c[0][0] for c in mock_run.call_args_list]
+        docker = [c for c in cmds if c[:2] == ["docker", "compose"]]
+        assert len(docker) == 4  # pip install + pytest probe + lint + test
+        assert all(c[0] in ("docker", "git") for c in cmds)  # nothing else on the host
 
     def test_lint_failure_stops_early(self, tmp_path):
         (tmp_path / "pyproject.toml").write_text("[project]\nname='test'\n")
+        self._sandbox(tmp_path)
 
         def fake_run(cmd, **kwargs):
-            if "pip" in " ".join(str(c) for c in cmd) or "-c" in cmd or "venv" in cmd:
-                return MagicMock(returncode=0, stdout="", stderr="")
-            return MagicMock(returncode=1, stdout="", stderr="lint error")
+            if "ruff check" in cmd[-1]:
+                return MagicMock(returncode=1, stdout="", stderr="lint error")
+            return MagicMock(returncode=0, stdout="", stderr="")
 
-        with patch("dtl.subprocess.run", side_effect=fake_run):
+        with patch("dtl.subprocess.run", side_effect=fake_run) as mock_run:
             passed, output = _run_lint_and_tests(tmp_path)
         assert not passed
         assert "lint error" in output
+        assert sum(c[0][0][0] == "docker" for c in mock_run.call_args_list) == 3  # no test step
 
     def test_no_project_files(self, tmp_path):
         passed, _output = _run_lint_and_tests(tmp_path)
