@@ -1476,3 +1476,24 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
   - PM run 2026-12-23: morning-brief, batch-scout, pogo-triage, dredge and payday pass in the sandbox, as in CI. hub fails at install: `ansible-core` needs Python >=3.12 and the sandbox image has 3.11 (CI uses 3.12). Fix: `sandbox-image-python`; do not release this without it.
 - [x] All tests pass
 - [x] Lint clean
+
+## Feature: sandbox-image-python
+
+**Branch:** `fix/sandbox-image-python`
+**Depends on:** sandbox-gate-all-stacks
+**Status:** In Review
+**Requires:** ai
+
+### Goal
+
+The sandbox image (`node:22-slim`, Debian bookworm) had Python 3.11 while fleet CI uses 3.12, so hub's gate failed in the sandbox at install (`ansible-core` needs >=3.12) although CI passed. Base the image on Python 3.12, keep Node 22 for Claude Code, and add what fleet scripts expect of a CI runner.
+
+### Acceptance Criteria
+
+- [x] `make_ai_claude_dockerfile`: `python:3.12-slim-bookworm` with Node 22 copied from `node:22-bookworm-slim`; no Debian python3 packages; `jq` installed; `/usr/bin/python3` links to the 3.12 interpreter
+- [x] The gate rebuilds a container venv made by another Python version (`--clear`), since venvs in `claude-data` outlive image changes
+- [x] [PM] The image built from this branch runs the gate on hub, morning-brief, batch-scout, pogo-triage, dredge and payday: all pass, as in CI (hub needed hub #434, a test assumption fix)
+- [x] [PM] A triage-style `claude -p` call on the new image answers (Pro login from `ai_claude-data` works)
+- [ ] Every repo's tracked `.ai/claude-code/Dockerfile` is updated to this generator output (one chore PR per repo), so no older copy rebuilds the shared tag back to 3.11
+- [x] All tests pass
+- [x] Lint clean

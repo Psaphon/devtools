@@ -1351,19 +1351,32 @@ def _mcp_compose_entry(server_name: str) -> list[str]:
 def make_ai_claude_dockerfile() -> str:
     """Generate Dockerfile for the Claude Code container."""
     return textwrap.dedent("""\
-        FROM node:22-slim
+        # Python matches fleet CI (3.12); Debian's own python3 is older and a
+        # project pinning a newer-only package (e.g. ansible-core) could not
+        # install, so the in-sandbox gate failed where CI passed. Node 22 (for
+        # Claude Code and Node projects) comes from the official node image.
+        FROM node:22-bookworm-slim AS node
+        FROM python:3.12-slim-bookworm
+
+        COPY --from=node /usr/local/bin/node /usr/local/bin/node
+        COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
+        RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \\
+            && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
         # Install system dependencies
         RUN apt-get update && apt-get install -y --no-install-recommends \\
                 git \\
                 ripgrep \\
                 shellcheck \\
-                python3 \\
-                python3-pip \\
-                python3-venv \\
+                jq \\
                 ca-certificates \\
                 curl \\
-            && rm -rf /var/lib/apt/lists/*
+            && rm -rf /var/lib/apt/lists/* \\
+            && ln -s /usr/local/bin/python3 /usr/bin/python3
+
+        # jq: fleet scripts parse JSON with it, and CI runners have it. The
+        # /usr/bin/python3 link: scripts that pin that path (python3 -I) run as on
+        # a Debian host.
 
         # Install Claude Code
         RUN npm install -g @anthropic-ai/claude-code
@@ -4336,7 +4349,11 @@ def _sandbox_venv_script(project_dir: Path, body: str) -> tuple[str, dict[str, s
     venv = f"/home/claude/.venvs/{project_dir.name}"
     script = (
         f"set -e; V={shlex.quote(venv)}; "
-        '[ -x "$V/bin/python" ] || { mkdir -p "$(dirname "$V")"; python3 -m venv "$V"; }; '
+        # Rebuild a venv made by another Python (it survives image changes in the
+        # claude-data volume, and its python symlink then points at nothing).
+        'want=$(python3 -c "import sys; print(sys.version_info[:2])"); '
+        'have=$("$V/bin/python" -c "import sys; print(sys.version_info[:2])" 2>/dev/null || true); '
+        '[ "$have" = "$want" ] || { mkdir -p "$(dirname "$V")"; python3 -m venv --clear "$V"; }; '
         'export PATH="$V/bin:$PATH"; cd /workspace; ' + body
     )
     return script, {"VIRTUAL_ENV": venv}
