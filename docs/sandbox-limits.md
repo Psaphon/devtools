@@ -45,7 +45,7 @@ stop it, whatever the agent is told.
 | Credentials: `.env` in the project | `make_claude_md` ("Secrets"): never commit secrets; `.env` is gitignored. Nothing says not to read it. | Reachable through the `../:/workspace` mount. | not enforced |
 | Credentials: host environment | Unstated. | Compose gets the host environment only for `${...}` substitution. Only `GIT_*` and `ANTHROPIC_MODEL` are passed in. `ANTHROPIC_API_KEY` is not forwarded to the Claude service. | ok |
 | `git push` and GitHub | `_build_ai_prompt` (workflow path only): "Do NOT push — the host workflow handles push and PR." Scaffolded `CLAUDE.md` says the opposite ("Work, commit ... push"; "Run tests before pushing") and "NEVER commit directly to `main` or `develop`". `dtl ai run` with a hand-written prompt has none of it. | Wording only. The protected-branch refusal lives in `_git_push_branch`, on the host, and does not run inside the container. Whether a push succeeds depends on credentials in the repo config, but the network is open and `.git` is writable (including `.git/hooks`, which later run on the host). | not enforced |
-| Host code execution via `.git/hooks` | Unstated. | Not enforced. `.git/hooks` is writable through the project mount, and the host runs those hooks outside the sandbox on its next `git commit` or `git push` (`dtl workflow finish`, or the operator reviewing by hand). This is the one path from inside the container to code running on the host with the host user's credentials. | not enforced |
+| Host code execution via `.git/hooks` and `.git/config` | Unstated. | **Enforced** since `sandbox-git-guard`: every container dtl starts (`ai_run` docker path, `_sandbox_cmd`) gets `-v <project>/.git/hooks:/workspace/.git/hooks:ro` and the same for `.git/config` (only when `.git` is a directory). The host also snapshots both before the run and, in a `finally` after it (timeout and Ctrl-C included), restores any change and fails the run with exit code 97 (`GIT_GUARD_EXIT`), which `dtl workflow run` treats as a failed attempt: no push, no PR. Not covered: a worktree (`.git` is a file) gets no mount and nothing to compare; other `.git` paths (e.g. `info/`, `modules/`) are still writable. | ok |
 | Tool permissions | Unstated. | `permissions.allow` has `Bash(*)` and more; `permissions.deny` is empty. | not enforced |
 | Docker access | Scaffolded `CLAUDE.md` tells the agent to "Use `docker compose`", which it cannot. | No Docker socket mounted and no Docker CLI in the image. `make_ai_claude_settings` writes MCP servers as `docker exec`, which would also fail inside this container. | ok |
 
@@ -103,8 +103,8 @@ matters.
 
 One line each; none is applied in this feature.
 
-1. **Highest priority.** `.git/hooks`: mount it read-only inside the container, and have the host check that it is unchanged (or run git with `core.hooksPath` pointed at a known directory) before any host-side commit or push after a run.
-2. Project mount: mount `.git/config` and `.ai/` read-only inside the container.
+1. ~~`.git/hooks` and `.git/config` read-only plus a host check~~ Done in `sandbox-git-guard` (see the table row above). Open: worktrees, and `core.hooksPath` set in a global config.
+2. Project mount: mount `.ai/` read-only inside the container (`.git/config` is done, see 1).
 3. Settings and compose self-edit: move the source of `settings.json` and the compose file outside the project mount, or make them read-only there, so a run cannot change the next run's limits.
 4. Network: put the Docker-mode container on an allowlisted network (Anthropic API only) or an internal network with a proxy; drop `WebFetch` and `WebSearch` from `permissions.allow` unless a feature needs them.
 5. Root filesystem: add `read_only: true` with `tmpfs` for `/tmp` and the paths the agent must write.

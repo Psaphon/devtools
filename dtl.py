@@ -45,6 +45,7 @@ import logging
 import os
 import re
 import select
+import stat
 import subprocess
 import sys
 import tempfile
@@ -2314,6 +2315,103 @@ def _latest_failure_snapshot(project_dir: Path) -> Path | None:
     return max(candidates, key=lambda p: p.name)
 
 
+# Exit code of `dtl ai run` when the sandbox changed .git/hooks or .git/config.
+# Distinct from 124 (wall-clock), 125 (retry cap), 127 (docker/ollama missing)
+# and 130 (interrupt). `dtl workflow run` sees any non-zero code as a failed AI
+# attempt: no push, no PR.
+GIT_GUARD_EXIT = 97
+
+_GIT_GUARD_PATHS = ("hooks", "config")
+
+
+def _git_guard_mounts(project_dir: Path) -> list[str]:
+    """`-v` flags that make .git/hooks and .git/config read-only in the sandbox.
+
+    Only when `.git` is a real directory and the path exists (a worktree's `.git`
+    is a file). Goes before the service name on `docker compose run`.
+    """
+    git_dir = project_dir / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        logging.getLogger("dtl").warning(
+            "git guard: %s/.git is not a directory; hooks/config are not mounted read-only.",
+            project_dir,
+        )
+        return []
+    flags: list[str] = []
+    root = project_dir.resolve()
+    for name in _GIT_GUARD_PATHS:
+        if (git_dir / name).exists():
+            flags += ["-v", f"{root / '.git' / name}:/workspace/.git/{name}:ro"]
+    return flags
+
+
+def _git_guard_state(project_dir: Path) -> dict[str, tuple]:
+    """Map of relative path (under .git) -> ("file", mode, bytes) or ("link", target)."""
+    git_dir = project_dir / ".git"
+    state: dict[str, tuple] = {}
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        return state
+
+    def record(path: Path) -> None:
+        rel = path.relative_to(git_dir).as_posix()
+        if path.is_symlink():
+            state[rel] = ("link", str(path.readlink()))
+        elif path.is_file():
+            state[rel] = ("file", stat.S_IMODE(path.stat().st_mode), path.read_bytes())
+
+    record_config = git_dir / "config"
+    if record_config.is_symlink() or record_config.exists():
+        record(record_config)
+    hooks = git_dir / "hooks"
+    if hooks.is_symlink():
+        record(hooks)
+    elif hooks.is_dir():
+        for dirpath, dirnames, filenames in os.walk(hooks):
+            for name in filenames + [d for d in dirnames if (Path(dirpath) / d).is_symlink()]:
+                record(Path(dirpath) / name)
+    return state
+
+
+def _git_guard_snapshot(project_dir: Path) -> dict[str, tuple]:
+    """Snapshot .git/config and everything under .git/hooks, in memory."""
+    return _git_guard_state(project_dir)
+
+
+def _git_guard_verify(project_dir: Path, snapshot: dict[str, tuple]) -> list[str]:
+    """Compare against the snapshot, restore any difference, return changed paths."""
+    git_dir = project_dir / ".git"
+    if git_dir.is_symlink() or not git_dir.is_dir():
+        return []
+    current = _git_guard_state(project_dir)
+    changed = sorted(k for k in set(snapshot) | set(current) if snapshot.get(k) != current.get(k))
+    for rel in changed:
+        target = git_dir / rel
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+        old = snapshot.get(rel)
+        if old is None:
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if old[0] == "link":
+            target.symlink_to(old[1])
+        else:
+            target.write_bytes(old[2])
+            target.chmod(old[1])
+    return changed
+
+
+def _git_guard_enforce(project_dir: Path, snapshot: dict[str, tuple]) -> list[str]:
+    """Verify, restore and report. Returns the changed paths (empty = clean)."""
+    changed = _git_guard_verify(project_dir, snapshot)
+    if changed:
+        print(
+            "[dtl git guard] The sandbox changed protected git files; restored: "
+            + ", ".join(f".git/{c}" for c in changed),
+            file=sys.stderr,
+        )
+    return changed
+
+
 def _run_ai_with_limits(
     cmd: list[str],
     env: dict,
@@ -2324,6 +2422,7 @@ def _run_ai_with_limits(
 
     Returns (returncode, output_lines).
     returncode is 124 on wall-clock timeout, 125 on retry-cap, else the real code.
+    (`ai_run` itself adds 97 = GIT_GUARD_EXIT, 127 = docker/ollama missing.)
     """
     # Pattern to detect "AI is looping" — Claude Code retrying failed tests
     retry_re = re.compile(r"tests?\s+failed|retrying", re.IGNORECASE)
@@ -2462,6 +2561,7 @@ def ai_run(
                 str(compose_file),
                 "run",
                 "--rm",
+                *_git_guard_mounts(project_dir),
                 "claude-code",
                 "--print",
             ]
@@ -2469,6 +2569,7 @@ def ai_run(
                 cmd.append("--continue")
             cmd.extend(["-p", prompt])
 
+            guard_snapshot = _git_guard_snapshot(project_dir)
             try:
                 exit_code, output_lines = _run_ai_with_limits(
                     cmd,
@@ -2482,6 +2583,10 @@ def ai_run(
                     file=sys.stderr,
                 )
                 sys.exit(127)
+            finally:
+                # Runs on timeout, error and Ctrl-C too.
+                if _git_guard_enforce(project_dir, guard_snapshot):
+                    sys.exit(GIT_GUARD_EXIT)
 
             # On bail-out: stop the container
             if exit_code in (124, 125):
@@ -4202,6 +4307,7 @@ def _sandbox_cmd(project_dir: Path, argv: list[str]) -> list[str]:
         "run",
         "--rm",
         "-T",
+        *_git_guard_mounts(project_dir),
         "--entrypoint",
         argv[0],
         "claude-code",
@@ -4307,6 +4413,7 @@ def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
         output_parts.extend(skipped)
         env = _compose_env(project_dir)
         for label, argv in node_steps:
+            guard_snapshot = _git_guard_snapshot(project_dir)
             try:
                 result = subprocess.run(
                     _sandbox_cmd(project_dir, argv),
@@ -4318,6 +4425,16 @@ def _run_lint_and_tests(project_dir: Path) -> tuple[bool, str]:
                 )
             except FileNotFoundError:
                 output_parts.append("docker not found: the Node gate needs the AI sandbox.")
+                return False, "\n".join(output_parts)
+            finally:
+                tampered = _git_guard_enforce(project_dir, guard_snapshot)
+            if tampered:
+                output_parts.append(
+                    f"=== {label} (sandbox) ===\ngit guard: the sandbox changed "
+                    + ", ".join(f".git/{c}" for c in tampered)
+                    + " (restored); exit code "
+                    + str(GIT_GUARD_EXIT)
+                )
                 return False, "\n".join(output_parts)
             output_parts.append(f"=== {label} (sandbox) ===\n{result.stdout}{result.stderr}")
             if result.returncode != 0:
@@ -5523,6 +5640,14 @@ def cmd_workflow_run(args: argparse.Namespace) -> None:
                         time.sleep(quota_reset_sleep)
                 continue
 
+            if ai_exit_code == GIT_GUARD_EXIT:
+                _guard_lines = [ln for ln in ai_output.splitlines() if "[dtl git guard]" in ln]
+                log.info(
+                    "[%s] Git guard tripped for %s: %s Failing the attempt (no push, no PR).",
+                    project_dir.name,
+                    next_feature["name"],
+                    " ".join(_guard_lines) or "protected .git paths changed.",
+                )
             if ai_exit_code != 0:
                 log.info(
                     "[%s] AI exited with code %d for %s.",
