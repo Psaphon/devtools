@@ -108,7 +108,9 @@ def test_tampering_is_restored_and_fails(tmp_path, fake_docker, monkeypatch, tam
     assert not (git / "hooks" / "post-commit").exists()
     assert (git / "hooks" / "pre-push").read_bytes() == before_hook
     assert (git / "config").read_bytes() == before_cfg
-    assert os.access(git / "hooks" / "pre-push", os.X_OK)
+    assert (
+        git / "hooks" / "pre-push"
+    ).stat().st_mode & 0o111  # mode, not os.access: /tmp may be noexec
     assert ".git/" in capsys.readouterr().err
 
 
@@ -119,7 +121,7 @@ def test_deleted_hook_is_recreated(tmp_path):
     hook.unlink()
     assert dtl._git_guard_verify(project, snap) == ["hooks/pre-push"]
     assert hook.read_text() == "#!/bin/sh\nexit 0\n"
-    assert os.access(hook, os.X_OK)
+    assert hook.stat().st_mode & 0o111  # mode, not os.access: /tmp may be noexec
 
 
 def test_symlink_hook_recorded_not_followed(tmp_path):
