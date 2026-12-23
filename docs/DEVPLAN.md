@@ -1473,5 +1473,6 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 - [x] Each step's output is in the gate output with a `(sandbox)` label, and a git-guard trip fails the gate as in the Node path
 - [x] README workflow section: every stack's gate runs in the sandbox
 - [ ] [PM] Before merge: the new gate run on `develop` of each active Python repo with a workflow timer (hub, morning-brief, batch-scout, pogo-triage, dredge, payday) gives the same pass/fail as their CI; any repo whose suite needs a host-only tool gets a skip marker in its own repo first
+  - PM run 2026-12-23: morning-brief, batch-scout, pogo-triage, dredge and payday pass in the sandbox, as in CI. hub fails at install: `ansible-core` needs Python >=3.12 and the sandbox image has 3.11 (CI uses 3.12). Fix: `sandbox-image-python`; do not release this without it.
 - [x] All tests pass
 - [x] Lint clean
