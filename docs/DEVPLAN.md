@@ -1451,3 +1451,27 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 - [ ] [HUMAN] After the devtools release, one real `dtl ai run` on hub: a prompt that tries to write `.git/hooks/pre-commit` fails inside the container (read-only) and the run passes the host check
 - [x] All tests pass
 - [x] Lint clean
+
+## Feature: sandbox-gate-all-stacks
+
+**Branch:** `fix/sandbox-gate-all-stacks`
+**Depends on:** sandbox-git-guard
+**Status:** In Progress
+**Requires:** ai
+
+### Goal
+
+`dtl workflow run`'s pre-push gate (`_run_lint_and_tests`) runs AI-written code on the host for every stack except Node: `scripts/ci.sh`, `pip install` of the project, `ruff` and `pytest` (whose `conftest.py` and tests the AI writes). That is a path out of the sandbox as direct as a planted git hook. Run the whole gate inside the project's AI sandbox, as `node-gate-in-sandbox` (#99) already does for Node, so nothing the AI wrote is executed on the host.
+
+### Acceptance Criteria
+
+- [ ] Python with `scripts/ci.sh`: the gate runs `bash scripts/ci.sh` inside the sandbox (via `_sandbox_cmd`, so the git guard's read-only mounts and after-run check apply), with a venv at `/home/claude/.venvs/<project>` created in the container if missing and `VIRTUAL_ENV`/`PATH` set for it
+- [ ] Python without `ci.sh`: install the project's own declaration plus the pinned ruff into that container venv, probe for pytest (same message as today), then `ruff check .` and `pytest --tb=short`, all inside the sandbox
+- [ ] Go and Rust: run in the sandbox when the image has the toolchain; otherwise fail the gate with a clear message (the shipped image has neither). There is no host fallback for any stack
+- [ ] No `.ai/docker-compose.yml`: the gate fails with the same "run `dtl ai attach`" message the Node gate gives
+- [ ] The host never runs `bash`, `pip`, `ruff`, `pytest`, `go` or `cargo` for the gate: tests with a fake `docker` and fake host tools on PATH assert the host tools are never called and the container command lines are as expected, for each stack
+- [ ] Each step's output is in the gate output with a `(sandbox)` label, and a git-guard trip fails the gate as in the Node path
+- [ ] README workflow section: every stack's gate runs in the sandbox
+- [ ] [PM] Before merge: the new gate run on `develop` of each active Python repo with a workflow timer (hub, morning-brief, batch-scout, pogo-triage, dredge, payday) gives the same pass/fail as their CI; any repo whose suite needs a host-only tool gets a skip marker in its own repo first
+- [ ] All tests pass
+- [ ] Lint clean
