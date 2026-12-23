@@ -30,7 +30,7 @@ stop it, whatever the agent is told.
 | Limit | What the agent is told | What is enforced | Verdict |
 |-------|------------------------|------------------|---------|
 | Host files: project mount `../` | Unstated. `_sandbox_tooling_note` only mentions `/workspace` to say where not to put a venv. | `../:/workspace`, read-write: the whole project, including `.git`, any `.env`, and `.ai/` itself. Nothing is read-only or masked. | not enforced |
-| Host files: `claude-data` volume | Unstated. `_sandbox_tooling_note` sends venvs to `/home/claude/.venvs/<name>`, nothing about what else lives there. | `claude-data:/home/claude`, a named volume, read-write. It holds the Claude login. Compose names it after the directory of the compose file (`.ai`), so it is probably shared by every project on the host (inferred, not checked). | unstated |
+| Host files: `claude-data` volume | Unstated. `_sandbox_tooling_note` sends venvs to `/home/claude/.venvs/<name>`, nothing about what else lives there. | `claude-data:/home/claude`, a named volume, read-write. It holds the Claude login. Compose names it after the directory of the compose file (`.ai`), so every project on the host shares one volume, `ai_claude-data` (checked on the host, 2026-12-23). | unstated |
 | Host files: `./claude-code/settings.json` | Unstated. | `./claude-code/settings.json:/home/claude/.claude/settings.json:ro`. The container cannot edit its own view, but the source file sits inside the read-write project mount, so a run can change the settings (and `.ai/docker-compose.yml`) that the next run starts with. | not enforced |
 | Network reach | Unstated. | No `network_mode`, so the default bridge: full outbound access. `make_ai_claude_settings` also allows `WebFetch` and `WebSearch`. Only VM mode restricts the network. | not enforced |
 | Capabilities and `no-new-privileges` | `make_claude_md` ("Docker" section): "Containers run with `--cap-drop=ALL` and `--security-opt=no-new-privileges`." Wording is about containers in general, not this one. | `cap_drop: ALL` and `security_opt: no-new-privileges:true`. Under rootless Docker the user is `0:0` (see `_compose_env`), which is the host user, not host root. | ok |
@@ -41,10 +41,11 @@ stop it, whatever the agent is told.
 | Credentials: Claude login | Unstated. | Reachable by design, in `claude-data` under `/home/claude`. The agent could read or print it. | unstated |
 | Credentials: git identity | Unstated. | Env `GIT_AUTHOR_*` / `GIT_COMMITTER_*`, from the repo's git config via `_compose_env`. A name and email, not a secret. | ok |
 | Credentials: SSH keys | Unstated. | Not mounted, not in the image. The host `~/.ssh` is not reachable. | ok |
-| Credentials: `gh` token | Unstated. | `gh` is not installed in the image and no `GH_TOKEN` or `GITHUB_TOKEN` is forwarded. But `.git/config` is writable and readable: a token embedded in a remote URL or a credential helper config would be reachable (not checked). | unstated |
+| Credentials: `gh` token | Unstated. | `gh` is not installed in the image and no `GH_TOKEN` or `GITHUB_TOKEN` is forwarded. Checked on the host (2026-12-23): fleet remotes are plain `https://github.com/...` URLs with no embedded token, and the `gh` credential helper is set in the host user's global git config, which is not mounted. So no GitHub credential is reachable today. `.git/config` is writable, though, and a token added to it later would be. | ok |
 | Credentials: `.env` in the project | `make_claude_md` ("Secrets"): never commit secrets; `.env` is gitignored. Nothing says not to read it. | Reachable through the `../:/workspace` mount. | not enforced |
 | Credentials: host environment | Unstated. | Compose gets the host environment only for `${...}` substitution. Only `GIT_*` and `ANTHROPIC_MODEL` are passed in. `ANTHROPIC_API_KEY` is not forwarded to the Claude service. | ok |
 | `git push` and GitHub | `_build_ai_prompt` (workflow path only): "Do NOT push — the host workflow handles push and PR." Scaffolded `CLAUDE.md` says the opposite ("Work, commit ... push"; "Run tests before pushing") and "NEVER commit directly to `main` or `develop`". `dtl ai run` with a hand-written prompt has none of it. | Wording only. The protected-branch refusal lives in `_git_push_branch`, on the host, and does not run inside the container. Whether a push succeeds depends on credentials in the repo config, but the network is open and `.git` is writable (including `.git/hooks`, which later run on the host). | not enforced |
+| Host code execution via `.git/hooks` | Unstated. | Not enforced. `.git/hooks` is writable through the project mount, and the host runs those hooks outside the sandbox on its next `git commit` or `git push` (`dtl workflow finish`, or the operator reviewing by hand). This is the one path from inside the container to code running on the host with the host user's credentials. | not enforced |
 | Tool permissions | Unstated. | `permissions.allow` has `Bash(*)` and more; `permissions.deny` is empty. | not enforced |
 | Docker access | Scaffolded `CLAUDE.md` tells the agent to "Use `docker compose`", which it cannot. | No Docker socket mounted and no Docker CLI in the image. `make_ai_claude_settings` writes MCP servers as `docker exec`, which would also fail inside this container. | ok |
 
@@ -102,16 +103,17 @@ matters.
 
 One line each; none is applied in this feature.
 
-1. Project mount: mount `.git/hooks`, `.git/config` and `.ai/` read-only inside the container, or run the git commands that matter from the host.
-2. Settings and compose self-edit: move the source of `settings.json` and the compose file outside the project mount, or make them read-only there, so a run cannot change the next run's limits.
-3. Network: put the Docker-mode container on an allowlisted network (Anthropic API only) or an internal network with a proxy; drop `WebFetch` and `WebSearch` from `permissions.allow` unless a feature needs them.
-4. Root filesystem: add `read_only: true` with `tmpfs` for `/tmp` and the paths the agent must write.
-5. Process count: add `pids_limit` to the `claude-code` service.
-6. Tool permissions: replace `Bash(*)` with an allow list, and add deny entries for `git push`, reading `.env*`, and `docker`.
-7. Credentials: keep a per-project `claude-data` volume, or document that it is shared; tell the agent not to read the login files.
-8. `.env` and git credentials: mask `.env*` in the container (bind an empty file over it) and check `.git/config` for embedded tokens in a scaffold check.
-9. Push: enforce "no push" technically (no credentials in the container, or a `pre-push` hook that fails) instead of only in `_build_ai_prompt`.
-10. Told vs. enforced: add a short "Sandbox limits" block to `_sandbox_tooling_note` and the scaffolded `CLAUDE.md` stating the mounts, open network, no push, and the limits (CPU, memory, wall clock).
-11. Contradiction: change the scaffolded `CLAUDE.md` workflow ("push", "Run tests before pushing") and "Use `docker compose`" so they do not conflict with the sandbox.
-12. Reporting a gap: add a `<<<DTL:OUTCOME=BLOCKED>>>` marker (and ask for it in `_build_ai_prompt` and plain `dtl ai run`) that the host does not retry, plus text: "If a limit stops you, stop and report it; do not work around it."
-13. Retry wrapper: add to the retry text that a failure caused by a sandbox limit should be reported, not fixed.
+1. **Highest priority.** `.git/hooks`: mount it read-only inside the container, and have the host check that it is unchanged (or run git with `core.hooksPath` pointed at a known directory) before any host-side commit or push after a run.
+2. Project mount: mount `.git/config` and `.ai/` read-only inside the container.
+3. Settings and compose self-edit: move the source of `settings.json` and the compose file outside the project mount, or make them read-only there, so a run cannot change the next run's limits.
+4. Network: put the Docker-mode container on an allowlisted network (Anthropic API only) or an internal network with a proxy; drop `WebFetch` and `WebSearch` from `permissions.allow` unless a feature needs them.
+5. Root filesystem: add `read_only: true` with `tmpfs` for `/tmp` and the paths the agent must write.
+6. Process count: add `pids_limit` to the `claude-code` service.
+7. Tool permissions: replace `Bash(*)` with an allow list, and add deny entries for `git push`, reading `.env*`, and `docker`.
+8. Credentials: keep a per-project `claude-data` volume, or document that it is shared; tell the agent not to read the login files.
+9. `.env` and git credentials: mask `.env*` in the container (bind an empty file over it) and check `.git/config` for embedded tokens in a scaffold check.
+10. Push: enforce "no push" technically (no credentials in the container, or a `pre-push` hook that fails) instead of only in `_build_ai_prompt`.
+11. Told vs. enforced: add a short "Sandbox limits" block to `_sandbox_tooling_note` and the scaffolded `CLAUDE.md` stating the mounts, open network, no push, and the limits (CPU, memory, wall clock).
+12. Contradiction: change the scaffolded `CLAUDE.md` workflow ("push", "Run tests before pushing") and "Use `docker compose`" so they do not conflict with the sandbox.
+13. Reporting a gap: add a `<<<DTL:OUTCOME=BLOCKED>>>` marker (and ask for it in `_build_ai_prompt` and plain `dtl ai run`) that the host does not retry, plus text: "If a limit stops you, stop and report it; do not work around it."
+14. Retry wrapper: add to the retry text that a failure caused by a sandbox limit should be reported, not fixed.
