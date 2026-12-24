@@ -1414,7 +1414,7 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Anthropic Siren"): rese
 
 **Branch:** `feature/security-audit-skill-trial`
 **Depends on:** none
-**Status:** Held (operator sets the spending cap first)
+**Status:** Ready (supervised)
 **Requires:** both
 
 ### Goal
@@ -1423,7 +1423,7 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 
 ### Acceptance Criteria
 
-- [ ] [HUMAN] The operator sets a spending cap for the trial and picks how it is paid for (Pro allowance or API)
+- [x] [HUMAN] The operator sets a spending cap for the trial and picks how it is paid for (Pro allowance or API) _(2026-12-24: cap set, paid from the Pro allowance; the figure is in the PM's notes)_
 - [ ] The skill's source is reviewed under the fleet's plugin trust policy (hub `docs/claude-plugins.md`) before it is installed, pinned to a reviewed commit, and run only inside the dtl sandbox
 - [ ] One change-only audit runs on a recent merged AI-written change (the PR is named in the report); the run stays under the cap and records what it cost
 - [ ] `docs/trials/security-audit-skill.md` lists every finding with a by-hand verdict (real, false alarm, or unclear) and the reasoning, then a recommendation: drop it, or add it to the loop (and where)
