@@ -1393,7 +1393,7 @@ The sandbox image tag `ai-claude-code:latest` is shared by every project's `.ai`
 
 **Branch:** `feature/sandbox-limits-audit`
 **Depends on:** none
-**Status:** In Review
+**Status:** Merged (#107)
 **Requires:** ai
 
 ### Goal
@@ -1435,7 +1435,7 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 
 **Branch:** `fix/sandbox-git-guard`
 **Depends on:** sandbox-limits-audit
-**Status:** In Review
+**Status:** Merged (#108)
 **Requires:** ai
 
 ### Goal
@@ -1456,7 +1456,7 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 
 **Branch:** `fix/sandbox-gate-all-stacks`
 **Depends on:** sandbox-git-guard
-**Status:** In Review
+**Status:** Merged (#109)
 **Requires:** ai
 
 ### Goal
@@ -1481,7 +1481,7 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 
 **Branch:** `fix/sandbox-image-python`
 **Depends on:** sandbox-gate-all-stacks
-**Status:** In Review
+**Status:** Merged (#110)
 **Requires:** ai
 
 ### Goal
@@ -1494,6 +1494,6 @@ The sandbox image (`node:22-slim`, Debian bookworm) had Python 3.11 while fleet 
 - [x] The gate rebuilds a container venv made by another Python version (`--clear`), since venvs in `claude-data` outlive image changes
 - [x] [PM] The image built from this branch runs the gate on hub, morning-brief, batch-scout, pogo-triage, dredge and payday: all pass, as in CI (hub needed hub #434, a test assumption fix)
 - [x] [PM] A triage-style `claude -p` call on the new image answers (Pro login from `ai_claude-data` works)
-- [ ] Every repo's tracked `.ai/claude-code/Dockerfile` is updated to this generator output (one chore PR per repo), so no older copy rebuilds the shared tag back to 3.11
+- [x] Every repo's tracked `.ai/claude-code/Dockerfile` is updated to this generator output (one chore PR per repo), so no older copy rebuilds the shared tag back to 3.11
 - [x] All tests pass
 - [x] Lint clean
