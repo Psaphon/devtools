@@ -8,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import dtl
 from dtl import cmd_ai_attach
 
 
@@ -67,3 +68,13 @@ def test_attach_with_no_ci_skips_check(tmp_path):
     cmd_ai_attach(args)  # should not raise SystemExit(1)
 
     assert not ci_path.exists(), "CI workflow should NOT be written when --no-ci is passed"
+
+
+def test_sandbox_image_python_matches_fleet_ci() -> None:
+    """The in-sandbox gate must install what CI installs: Python 3.12, not Debian's 3.11."""
+    content = dtl.make_ai_claude_dockerfile()
+    assert "FROM python:3.12-slim" in content
+    assert "python3-venv" not in content  # no second, older Debian python
+    assert "jq" in content and "/usr/bin/python3" in content
+    assert "COPY --from=node /usr/local/bin/node" in content
+    assert content.rstrip().endswith('ENTRYPOINT ["claude"]')

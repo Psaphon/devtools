@@ -37,16 +37,17 @@ dtl new \
 ## Workflow
 
 `dtl workflow finish` and `dtl workflow run` run a lint and test gate before pushing.
-Where it runs depends on the project:
+Every stack's gate runs inside the project's AI sandbox container (output is labelled
+`(sandbox)`); AI-written code never executes on the host.
 
-| Project | Where the gate runs |
-|---------|---------------------|
-| Has `scripts/ci.sh` (any stack) | `scripts/ci.sh` on the host |
-| Python | On the host, in a per-project venv |
-| Node | Inside the project's AI sandbox container: `npm ci`, then the `lint`, `typecheck` and `test` scripts that `package.json` defines |
-| Go, Rust | On the host |
+| Project | What the gate runs in the sandbox |
+|---------|-----------------------------------|
+| Python with `scripts/ci.sh` | `bash scripts/ci.sh` in a venv at `/home/claude/.venvs/<project>` (created if missing) |
+| Python | Same venv: install the project's declaration plus pinned ruff, probe for pytest, then `ruff check .` and `pytest --tb=short` |
+| Node | `npm ci`, then the `lint`, `typecheck` and `test` scripts that `package.json` defines |
+| Go, Rust | `golangci-lint run` / `go test ./...` and `cargo clippy` / `cargo test`; the gate fails with a clear message if the sandbox image lacks the toolchain (the shipped image has neither) |
 
-The Node gate needs `.ai/docker-compose.yml` with the `claude-code` service
+The gate needs `.ai/docker-compose.yml` with the `claude-code` service
 (`dtl ai attach`). Without it the gate fails; it never falls back to the host.
 
 ## What Gets Generated

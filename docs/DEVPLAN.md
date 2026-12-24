@@ -1388,3 +1388,112 @@ devtools' own test suite must not touch the real machine. Found on hub 2026-09-2
 
 The sandbox image tag `ai-claude-code:latest` is shared by every project's `.ai` compose, and hub's radar and triage run it; don't change the image for this. Install per-run tools inside the throwaway container instead.
 
+
+## Feature: sandbox-limits-audit
+
+**Branch:** `feature/sandbox-limits-audit`
+**Depends on:** none
+**Status:** Merged (#107)
+**Requires:** ai
+
+### Goal
+
+Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Anthropic Siren"): research on AI agents found they step outside their sandbox less often when told plainly where its limits are, but that wording never replaces technical isolation. `dtl ai run` and `dtl workflow run` run AI developers with little supervision. Compare what the agent is told with what the sandbox actually enforces, and list every gap.
+
+### Acceptance Criteria
+
+- [x] `docs/sandbox-limits.md` has one table row per limit: host files the container can read or write (every bind mount and volume), network reach, Linux capabilities and `no-new-privileges`, process/CPU/memory limits, credentials visible inside (Claude login, git, `gh`, SSH), whether the agent can `git push` or call GitHub, and Docker access. Each row gives: what the agent instructions say (quote the file and line, or "unstated"), what is technically enforced (quote the compose/Dockerfile/settings line, or "not enforced"), and a verdict: ok, unstated, or not enforced
+- [x] The facts come from the files dtl actually ships and uses (`templates/`, the `.ai` scaffold, `settings.json`, the prompt wrapper in `dtl.py`), not from the README
+- [x] The doc checks the three points from the radar entry: whether the agent is told what it may not reach, whether any instruction pushes it to keep going on an impossible task or implies broad authority, and whether it has a way to report a gap instead of working around it
+- [x] Each `unstated` or `not enforced` row has a proposed fix (one line each) under "Proposed follow-ups"; no fix is applied in this feature
+- [x] A test asserts the doc's table lists every bind mount found in the shipped compose template, so the doc cannot silently drift when a mount is added
+- [x] All tests pass
+- [x] Lint clean
+
+## Feature: security-audit-skill-trial
+
+**Branch:** `feature/security-audit-skill-trial`
+**Depends on:** none
+**Status:** Ready (supervised)
+**Requires:** both
+
+### Goal
+
+Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source security-audit skill"): an open-source skill that has the coding agent audit code for security flaws, with independent checks of each finding. Find out, with one capped run, whether it finds real flaws in AI-written changes in this fleet at an acceptable cost and noise level, before deciding whether to add it to the loop.
+
+### Acceptance Criteria
+
+- [x] [HUMAN] The operator sets a spending cap for the trial and picks how it is paid for (Pro allowance or API) _(2026-12-24: cap set, paid from the Pro allowance; the figure is in the PM's notes)_
+- [ ] The skill's source is reviewed under the fleet's plugin trust policy (hub `docs/claude-plugins.md`) before it is installed, pinned to a reviewed commit, and run only inside the dtl sandbox
+- [ ] One change-only audit runs on a recent merged AI-written change (the PR is named in the report); the run stays under the cap and records what it cost
+- [ ] `docs/trials/security-audit-skill.md` lists every finding with a by-hand verdict (real, false alarm, or unclear) and the reasoning, then a recommendation: drop it, or add it to the loop (and where)
+- [ ] Nothing is added to the workflow loop in this feature; adopting it is a separate feature
+- [ ] All tests pass
+- [ ] Lint clean
+
+## Feature: sandbox-git-guard
+
+**Branch:** `fix/sandbox-git-guard`
+**Depends on:** sandbox-limits-audit
+**Status:** Merged (#108)
+**Requires:** ai
+
+### Goal
+
+`docs/sandbox-limits.md` follow-up 1. The sandbox mounts the whole project read-write, including `.git/hooks` and `.git/config`. Both make the host's git run programs (hooks on commit/push; `core.fsmonitor`, `core.sshCommand`, filter and diff drivers, `include.path` on routine commands such as `git status`). So a sandboxed run can plant code that the host runs outside the sandbox with the host user's credentials. Make both read-only inside the container, and have the host verify after each run that they did not change.
+
+### Acceptance Criteria
+
+- [x] Every sandboxed container dtl starts (the `ai_run` docker path and `_sandbox_cmd`) gets `-v <project>/.git/hooks:/workspace/.git/hooks:ro` and `-v <project>/.git/config:/workspace/.git/config:ro` on its `docker compose run` command line, so existing scaffolded projects are covered without regenerating `.ai/`. Added only when `.git` is a directory and the path exists; otherwise a warning is logged and the host check below still runs
+- [x] Before the container starts, the host snapshots `.git/config` and every file under `.git/hooks` (relative path, mode, bytes). After it exits (any exit code, including timeout and interrupt), it compares. On any difference it restores the snapshot (removing added hooks), prints which paths changed, and the run fails with a distinct non-zero exit code that `dtl workflow run` treats as a failed attempt: no push, no PR, and the workflow log names the paths
+- [x] Tests with a fake `docker` on PATH: the `-v ...:ro` flags are on the command line for both call sites; a fake run that adds a hook, edits a hook, or edits `.git/config` is detected, restored and fails; an unchanged run passes; a project where `.git` is a file (worktree) gets no mount flags and still gets the check
+- [x] `docs/sandbox-limits.md`: the `.git/hooks` row and follow-up 1 updated to say what is now enforced
+- [ ] [HUMAN] After the devtools release, one real `dtl ai run` on hub: a prompt that tries to write `.git/hooks/pre-commit` fails inside the container (read-only) and the run passes the host check
+- [x] All tests pass
+- [x] Lint clean
+
+## Feature: sandbox-gate-all-stacks
+
+**Branch:** `fix/sandbox-gate-all-stacks`
+**Depends on:** sandbox-git-guard
+**Status:** Merged (#109)
+**Requires:** ai
+
+### Goal
+
+`dtl workflow run`'s pre-push gate (`_run_lint_and_tests`) runs AI-written code on the host for every stack except Node: `scripts/ci.sh`, `pip install` of the project, `ruff` and `pytest` (whose `conftest.py` and tests the AI writes). That is a path out of the sandbox as direct as a planted git hook. Run the whole gate inside the project's AI sandbox, as `node-gate-in-sandbox` (#99) already does for Node, so nothing the AI wrote is executed on the host.
+
+### Acceptance Criteria
+
+- [x] Python with `scripts/ci.sh`: the gate runs `bash scripts/ci.sh` inside the sandbox (via `_sandbox_cmd`, so the git guard's read-only mounts and after-run check apply), with a venv at `/home/claude/.venvs/<project>` created in the container if missing and `VIRTUAL_ENV`/`PATH` set for it
+- [x] Python without `ci.sh`: install the project's own declaration plus the pinned ruff into that container venv, probe for pytest (same message as today), then `ruff check .` and `pytest --tb=short`, all inside the sandbox
+- [x] Go and Rust: run in the sandbox when the image has the toolchain; otherwise fail the gate with a clear message (the shipped image has neither). There is no host fallback for any stack
+- [x] No `.ai/docker-compose.yml`: the gate fails with the same "run `dtl ai attach`" message the Node gate gives
+- [x] The host never runs `bash`, `pip`, `ruff`, `pytest`, `go` or `cargo` for the gate: tests with a fake `docker` and fake host tools on PATH assert the host tools are never called and the container command lines are as expected, for each stack
+- [x] Each step's output is in the gate output with a `(sandbox)` label, and a git-guard trip fails the gate as in the Node path
+- [x] README workflow section: every stack's gate runs in the sandbox
+- [ ] [PM] Before merge: the new gate run on `develop` of each active Python repo with a workflow timer (hub, morning-brief, batch-scout, pogo-triage, dredge, payday) gives the same pass/fail as their CI; any repo whose suite needs a host-only tool gets a skip marker in its own repo first
+  - PM run 2026-12-23: morning-brief, batch-scout, pogo-triage, dredge and payday pass in the sandbox, as in CI. hub fails at install: `ansible-core` needs Python >=3.12 and the sandbox image has 3.11 (CI uses 3.12). Fix: `sandbox-image-python`; do not release this without it.
+- [x] All tests pass
+- [x] Lint clean
+
+## Feature: sandbox-image-python
+
+**Branch:** `fix/sandbox-image-python`
+**Depends on:** sandbox-gate-all-stacks
+**Status:** Merged (#110)
+**Requires:** ai
+
+### Goal
+
+The sandbox image (`node:22-slim`, Debian bookworm) had Python 3.11 while fleet CI uses 3.12, so hub's gate failed in the sandbox at install (`ansible-core` needs >=3.12) although CI passed. Base the image on Python 3.12, keep Node 22 for Claude Code, and add what fleet scripts expect of a CI runner.
+
+### Acceptance Criteria
+
+- [x] `make_ai_claude_dockerfile`: `python:3.12-slim-bookworm` with Node 22 copied from `node:22-bookworm-slim`; no Debian python3 packages; `jq` installed; `/usr/bin/python3` links to the 3.12 interpreter
+- [x] The gate rebuilds a container venv made by another Python version (`--clear`), since venvs in `claude-data` outlive image changes
+- [x] [PM] The image built from this branch runs the gate on hub, morning-brief, batch-scout, pogo-triage, dredge and payday: all pass, as in CI (hub needed hub #434, a test assumption fix)
+- [x] [PM] A triage-style `claude -p` call on the new image answers (Pro login from `ai_claude-data` works)
+- [x] Every repo's tracked `.ai/claude-code/Dockerfile` is updated to this generator output (one chore PR per repo), so no older copy rebuilds the shared tag back to 3.11
+- [x] All tests pass
+- [x] Lint clean
