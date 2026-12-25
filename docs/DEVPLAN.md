@@ -1448,7 +1448,7 @@ Tech radar trial (hub `docs/TECH-RADAR.md`, 2026-12-17, "Cloudflare open-source 
 - [x] Before the container starts, the host snapshots `.git/config` and every file under `.git/hooks` (relative path, mode, bytes). After it exits (any exit code, including timeout and interrupt), it compares. On any difference it restores the snapshot (removing added hooks), prints which paths changed, and the run fails with a distinct non-zero exit code that `dtl workflow run` treats as a failed attempt: no push, no PR, and the workflow log names the paths
 - [x] Tests with a fake `docker` on PATH: the `-v ...:ro` flags are on the command line for both call sites; a fake run that adds a hook, edits a hook, or edits `.git/config` is detected, restored and fails; an unchanged run passes; a project where `.git` is a file (worktree) gets no mount flags and still gets the check
 - [x] `docs/sandbox-limits.md`: the `.git/hooks` row and follow-up 1 updated to say what is now enforced
-- [ ] [HUMAN] After the devtools release, one real `dtl ai run` on hub: a prompt that tries to write `.git/hooks/pre-commit` fails inside the container (read-only) and the run passes the host check
+- [x] [HUMAN] After the devtools release, one real `dtl ai run` on hub: a prompt that tries to write `.git/hooks/pre-commit` fails inside the container (read-only) and the run passes the host check _(2026-12-25, v0.2.0 on hub: the hook write was refused by Claude Code's own sensitive-file guard before reaching the read-only mount; `git config core.fsmonitor` failed on the read-only `.git/config` ("Device or resource busy"); the host check passed with nothing changed. The read-only hooks mount itself was proven with a direct container write on 2026-12-23)_
 - [x] All tests pass
 - [x] Lint clean
 
