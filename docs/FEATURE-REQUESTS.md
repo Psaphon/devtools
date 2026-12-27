@@ -257,3 +257,19 @@ Idea: Tell the agent plainly what it may access and what is off limits, allow it
 First step: Review the current agent instructions against the actual sandbox settings and list the gaps. Then add a short section on limits and run a few tasks, including an impossible one, before and after to compare behaviour.
 
 Source: <https://thenewstack.io/anthropic-siren-sandbox-escape/>
+
+## From the radar follow-up pass (2026-12-27)
+
+These radar entries named a next action that no plan tracked. Each is filed here so it gets picked up.
+
+### Which secrets can a sandboxed agent read?
+
+From two radar entries: an API key was stolen after a coding agent read a plaintext secret, and an interview arguing that agents need short-lived credentials scoped to one task, not standing ones. The sandbox audit in `docs/sandbox-limits.md` already lists what the agent can reach: the whole project mount, including any `.env`, and the Claude login in its volume. Fold this into its follow-ups: mask `.env*` in the project mount, add a deny list to the agent's settings, and record for each credential whether the agent needs it and whether it is long-lived. Check provider keys for hard spending caps.
+
+### How does `dtl` handle a failed test run?
+
+From the radar entry on an evaluation that retries coding agents. Document what `dtl ai run` and the workflow loop do when tests fail: the retry limit, what feedback goes back to the agent, and whether the attempt that finally passed is recorded. If nothing is recorded, add the attempt count to the run log.
+
+### Review the context files given to agents
+
+From the radar entry "why giving AI agents more data can make them less reliable". Make one manual pass over what `dtl` puts in front of an agent (the scaffolded `CLAUDE.md`, prompt preambles, sandbox notes), looking for outdated, duplicated or conflicting instructions. Example: the scaffolded `CLAUDE.md` still tells the agent to push, while the prompts say not to.
